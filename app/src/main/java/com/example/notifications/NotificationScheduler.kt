@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -23,11 +24,16 @@ object NotificationScheduler {
     const val CHANNEL_ID = "wealth_daily_reminders_v2"
     const val ACTION_MORNING = "com.example.ACTION_MORNING_REMINDER"
     const val ACTION_EVENING = "com.example.ACTION_EVENING_REMINDER"
+    const val ACTION_MARK_PAID_FROM_NOTIF = "com.example.ACTION_MARK_PAID_FROM_NOTIF"
+    const val EXTRA_DAY_NUMBER = "extra_day_number"
 
     private const val REQUEST_MORNING = 202701
     private const val REQUEST_EVENING = 202702
+    private const val REQUEST_PAY_MORNING = 202711
+    private const val REQUEST_PAY_EVENING = 202712
     private const val NOTIF_ID_MORNING = 9001
     private const val NOTIF_ID_EVENING = 9002
+    private const val NOTIF_ID_CONFIRM = 9003
     private const val BRAND_BLUE_ARGB = 0xFF1877F2.toInt()
 
     fun createChannel(context: Context) {
@@ -76,6 +82,27 @@ object NotificationScheduler {
                 data = android.net.Uri.fromParts("package", context.packageName, null)
             }
         }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    /**
+     * Checks whether Android / Samsung One UI battery optimization is ignoring this app
+     * so daily reminders stay punctual.
+     */
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    /**
+     * Play-Policy compliant helper: opens App Info settings where the user can choose
+     * Battery -> Unrestricted on Samsung One UI.
+     */
+    fun openAppBatterySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = android.net.Uri.fromParts("package", context.packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }
@@ -161,6 +188,58 @@ object NotificationScheduler {
         }
     }
 
+    fun cancelActiveReminders(context: Context) {
+        val nm = NotificationManagerCompat.from(context)
+        nm.cancel(NOTIF_ID_MORNING)
+        nm.cancel(NOTIF_ID_EVENING)
+    }
+
+    fun showPaidConfirmation(context: Context, dayNumber: Int) {
+        createChannel(context)
+        if (!hasNotificationPermission(context)) return
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            102,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_wealth)
+            .setColor(BRAND_BLUE_ARGB)
+            .setContentTitle("Day $dayNumber paid • ₹$dayNumber")
+            .setContentText("Saved. Undo in app within 60 min.")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(NOTIF_ID_CONFIRM, notification)
+        } catch (_: SecurityException) {
+            // Ignored safely if user revoked permission mid-flight
+        }
+    }
+
+    private fun buildPayActionPendingIntent(
+        context: Context,
+        requestCode: Int,
+        dayNumber: Int
+    ): PendingIntent {
+        val payIntent = Intent(context, WealthReminderReceiver::class.java).apply {
+            action = ACTION_MARK_PAID_FROM_NOTIF
+            putExtra(EXTRA_DAY_NUMBER, dayNumber)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            payIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     fun showMorningNotification(
         context: Context,
         dayNumber: Int = ChallengeCalendar.getTodayChallengeDay(),
@@ -183,6 +262,7 @@ object NotificationScheduler {
         } else {
             "Pay ₹$dayNumber to keep your streak."
         }
+        val payPi = buildPayActionPendingIntent(context, REQUEST_PAY_MORNING, dayNumber)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_wealth)
             .setColor(BRAND_BLUE_ARGB)
@@ -193,6 +273,7 @@ object NotificationScheduler {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
+            .addAction(R.drawable.ic_stat_wealth, "Pay ₹$dayNumber", payPi)
             .build()
 
         return try {
@@ -225,6 +306,7 @@ object NotificationScheduler {
         } else {
             "Pay ₹$dayNumber before midnight."
         }
+        val payPi = buildPayActionPendingIntent(context, REQUEST_PAY_EVENING, dayNumber)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_wealth)
             .setColor(BRAND_BLUE_ARGB)
@@ -235,6 +317,7 @@ object NotificationScheduler {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
+            .addAction(R.drawable.ic_stat_wealth, "Pay ₹$dayNumber", payPi)
             .build()
 
         return try {

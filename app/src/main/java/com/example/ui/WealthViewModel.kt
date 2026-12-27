@@ -15,6 +15,7 @@ import com.example.util.ChallengeCalendar
 import com.example.util.StreakState
 import com.example.util.StreakStatus
 import com.example.util.WealthReportPdfGenerator
+import com.example.widget.WealthWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,11 @@ enum class GridFilter(val label: String) {
     PAID("Paid")
 }
 
+sealed interface WealthUiEvent {
+    data class Message(val text: String) : WealthUiEvent
+    data class UndoablePaid(val dayNumber: Int, val text: String) : WealthUiEvent
+}
+
 data class WealthUiState(
     val isLoading: Boolean = true,
     val snapshot: WealthSnapshot = WealthSnapshot(
@@ -43,6 +49,7 @@ data class WealthUiState(
         goalsWithContributions = emptyList(),
         settings = UserSettings()
     ),
+    val paidAtMap: Map<Int, Long?> = emptyMap(),
     val todayDay: Int = ChallengeCalendar.getTodayChallengeDay(),
     val currentStreak: Int = 0,
     val bestStreak: Int = 0,
@@ -62,8 +69,8 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
     private val _selectedMonthIndex = MutableStateFlow<Int?>(null)
     private val _isGeneratingPdf = MutableStateFlow(false)
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _events = MutableSharedFlow<WealthUiEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<WealthUiEvent> = _events.asSharedFlow()
 
     val uiState: StateFlow<WealthUiState> = combine(
         repository.wealthSnapshotFlow,
@@ -72,6 +79,9 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
         _isGeneratingPdf
     ) { snapshot, filter, monthIdx, isPdf ->
         val today = ChallengeCalendar.getTodayChallengeDay()
+        val paidAtMap = snapshot.days
+            .filter { it.isPaid }
+            .associate { it.dayNumber to it.paidAtMillis }
         val streakState = ChallengeCalendar.buildStreakState(
             paidDays = snapshot.paidDaysSet,
             streakCount = snapshot.settings.streakCount,
@@ -82,6 +92,7 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
         WealthUiState(
             isLoading = false,
             snapshot = snapshot,
+            paidAtMap = paidAtMap,
             todayDay = today,
             currentStreak = streakState.currentStreak,
             bestStreak = streakState.bestStreak,
@@ -112,82 +123,108 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
         _selectedMonthIndex.value = index
     }
 
-    fun toggleDay(dayNumber: Int) {
-        viewModelScope.launch {
-            val nowPaid = repository.toggleDayPaid(dayNumber)
-            val msg = if (nowPaid) {
-                "Day $dayNumber marked paid (+₹$dayNumber)"
-            } else {
-                "Day $dayNumber unmarked"
-            }
-            _messages.emit(msg)
-        }
-    }
-
     fun markDayPaidQuick(dayNumber: Int) {
         viewModelScope.launch {
             val validDay = dayNumber.coerceIn(1, ChallengeCalendar.TOTAL_DAYS)
-            val alreadyPaid = repository.isDayPaidOnce(validDay)
-            if (alreadyPaid) {
-                _messages.emit("Day $validDay is already marked paid")
+            val newlyPaid = repository.markDayPaid(validDay, paid = true)
+            if (newlyPaid) {
+                NotificationScheduler.cancelActiveReminders(appContext)
+                WealthWidgetProvider.refreshAllWidgets(appContext)
+                _events.emit(
+                    WealthUiEvent.UndoablePaid(
+                        dayNumber = validDay,
+                        text = "Day $validDay paid (+₹$validDay) · 60 min undo"
+                    )
+                )
             } else {
-                repository.markDayPaid(validDay, paid = true)
-                _messages.emit("Day $validDay crossed off (+₹$validDay)!")
+                _events.emit(WealthUiEvent.Message("Day $validDay is already marked paid"))
             }
+        }
+    }
+
+    fun undoDay(dayNumber: Int) {
+        viewModelScope.launch {
+            val validDay = dayNumber.coerceIn(1, ChallengeCalendar.TOTAL_DAYS)
+            val result = repository.undoDayPayment(validDay)
+            result.fold(
+                onSuccess = {
+                    WealthWidgetProvider.refreshAllWidgets(appContext)
+                    _events.emit(WealthUiEvent.Message("Day $validDay undone"))
+                },
+                onFailure = {
+                    _events.emit(
+                        WealthUiEvent.Message(
+                            it.message ?: "Day $validDay is permanently locked"
+                        )
+                    )
+                }
+            )
+        }
+    }
+
+    fun showLockedDayMessage(dayNumber: Int) {
+        viewModelScope.launch {
+            _events.emit(WealthUiEvent.Message("Day $dayNumber is permanently locked"))
         }
     }
 
     fun addMutualFundSip(amount: Double, label: String) {
         viewModelScope.launch {
             if (amount <= 0.0) {
-                _messages.emit("Enter a valid amount greater than ₹0")
+                _events.emit(WealthUiEvent.Message("Enter a valid amount greater than ₹0"))
                 return@launch
             }
             repository.addMutualFundEntry(amount, label)
-            _messages.emit("Added ${ChallengeCalendar.formatInr(amount)} to Mutual Fund")
+            WealthWidgetProvider.refreshAllWidgets(appContext)
+            _events.emit(WealthUiEvent.Message("Added ${ChallengeCalendar.formatInr(amount)} to Mutual Fund"))
         }
     }
 
     fun deleteMutualFundEntry(id: Long) {
         viewModelScope.launch {
             repository.deleteMutualFundEntry(id)
-            _messages.emit("Mutual fund entry deleted")
+            WealthWidgetProvider.refreshAllWidgets(appContext)
+            _events.emit(WealthUiEvent.Message("Mutual fund entry deleted"))
         }
     }
 
     fun addSavingsGoal(name: String, targetAmount: Double, colorKey: String, iconKey: String) {
         viewModelScope.launch {
             if (name.isBlank() || targetAmount <= 0.0) {
-                _messages.emit("Please enter a valid goal name and target amount")
+                _events.emit(WealthUiEvent.Message("Please enter a valid goal name and target amount"))
                 return@launch
             }
             repository.addSavingsGoal(name, targetAmount, colorKey, iconKey)
-            _messages.emit("Goal \"$name\" created")
+            WealthWidgetProvider.refreshAllWidgets(appContext)
+            _events.emit(WealthUiEvent.Message("Goal \"$name\" created"))
         }
     }
 
     fun deleteGoal(goalId: Long, goalName: String) {
         viewModelScope.launch {
             repository.deleteGoal(goalId)
-            _messages.emit("Removed \"$goalName\"")
+            WealthWidgetProvider.refreshAllWidgets(appContext)
+            _events.emit(WealthUiEvent.Message("Removed \"$goalName\""))
         }
     }
 
     fun addGoalContribution(goalId: Long, amount: Double, note: String = "") {
         viewModelScope.launch {
             if (amount <= 0.0) {
-                _messages.emit("Enter a valid contribution amount")
+                _events.emit(WealthUiEvent.Message("Enter a valid contribution amount"))
                 return@launch
             }
             repository.addGoalContribution(goalId, amount, note)
-            _messages.emit("Added ${ChallengeCalendar.formatInr(amount)} to goal")
+            WealthWidgetProvider.refreshAllWidgets(appContext)
+            _events.emit(WealthUiEvent.Message("Added ${ChallengeCalendar.formatInr(amount)} to goal"))
         }
     }
 
     fun deleteGoalContribution(id: Long) {
         viewModelScope.launch {
             repository.deleteGoalContribution(id)
-            _messages.emit("Contribution removed")
+            WealthWidgetProvider.refreshAllWidgets(appContext)
+            _events.emit(WealthUiEvent.Message("Contribution removed"))
         }
     }
 
@@ -214,10 +251,29 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
             repository.setNotificationsEnabled(enabled)
             val updated = repository.getSettingsOnce()
             NotificationScheduler.scheduleAll(appContext, updated)
-            _messages.emit(
-                if (enabled) "Daily reminders enabled (9:00 AM & ${
-                    ChallengeCalendar.formatTime12Hour(updated.eveningHour, updated.eveningMinute)
-                })" else "Daily reminders paused"
+            _events.emit(
+                WealthUiEvent.Message(
+                    if (enabled) "Daily reminders on (${
+                        ChallengeCalendar.formatTime12Hour(updated.morningHour, updated.morningMinute)
+                    } & ${
+                        ChallengeCalendar.formatTime12Hour(updated.eveningHour, updated.eveningMinute)
+                    })" else "Daily reminders paused"
+                )
+            )
+        }
+    }
+
+    fun setMorningReminderTime(hour: Int, minute: Int) {
+        viewModelScope.launch {
+            repository.setMorningTime(hour, minute)
+            val updated = repository.getSettingsOnce()
+            NotificationScheduler.scheduleAll(appContext, updated)
+            _events.emit(
+                WealthUiEvent.Message(
+                    "Morning reminder set to ${
+                        ChallengeCalendar.formatTime12Hour(updated.morningHour, updated.morningMinute)
+                    }"
+                )
             )
         }
     }
@@ -227,10 +283,12 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
             repository.setEveningTime(hour, minute)
             val updated = repository.getSettingsOnce()
             NotificationScheduler.scheduleAll(appContext, updated)
-            _messages.emit(
-                "Evening streak alert set to ${
-                    ChallengeCalendar.formatTime12Hour(updated.eveningHour, updated.eveningMinute)
-                }"
+            _events.emit(
+                WealthUiEvent.Message(
+                    "Evening streak alert set to ${
+                        ChallengeCalendar.formatTime12Hour(updated.eveningHour, updated.eveningMinute)
+                    }"
+                )
             )
         }
     }
@@ -244,9 +302,11 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
             isMissed = isMissed
         )
         viewModelScope.launch {
-            _messages.emit(
-                if (sent) "Test morning alert sent (₹${state.targetDayNumber})"
-                else "Enable notification permission first"
+            _events.emit(
+                WealthUiEvent.Message(
+                    if (sent) "Test morning alert sent (₹${state.targetDayNumber})"
+                    else "Enable notification permission first"
+                )
             )
         }
     }
@@ -257,7 +317,7 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
         val isDone = state.status == StreakStatus.DONE_TODAY
         viewModelScope.launch {
             if (isDone) {
-                _messages.emit("Today is done — evening alert stays silent. Sending preview.")
+                _events.emit(WealthUiEvent.Message("Today is done — evening alert stays silent. Sending preview."))
             }
             val sent = NotificationScheduler.showEveningStreakAlert(
                 context = appContext,
@@ -265,9 +325,9 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
                 isMissed = isMissed
             )
             if (!sent) {
-                _messages.emit("Enable notification permission first")
+                _events.emit(WealthUiEvent.Message("Enable notification permission first"))
             } else if (!isDone) {
-                _messages.emit("Test evening alert sent (₹${state.targetDayNumber})")
+                _events.emit(WealthUiEvent.Message("Test evening alert sent (₹${state.targetDayNumber})"))
             }
         }
     }
@@ -283,8 +343,8 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             result.fold(
-                onSuccess = { _messages.emit("JSON backup saved successfully") },
-                onFailure = { _messages.emit("Backup failed: ${it.localizedMessage ?: "error"}") }
+                onSuccess = { _events.emit(WealthUiEvent.Message("JSON backup saved successfully")) },
+                onFailure = { _events.emit(WealthUiEvent.Message("Backup failed: ${it.localizedMessage ?: "error"}")) }
             )
         }
     }
@@ -300,8 +360,11 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             result.fold(
-                onSuccess = { summary -> _messages.emit(summary) },
-                onFailure = { _messages.emit("Restore failed: ${it.localizedMessage ?: "invalid JSON"}") }
+                onSuccess = { summary ->
+                    WealthWidgetProvider.refreshAllWidgets(appContext)
+                    _events.emit(WealthUiEvent.Message(summary))
+                },
+                onFailure = { _events.emit(WealthUiEvent.Message("Restore failed: ${it.localizedMessage ?: "invalid JSON"}")) }
             )
         }
     }
@@ -319,8 +382,8 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
             }
             _isGeneratingPdf.value = false
             result.fold(
-                onSuccess = { _messages.emit("PDF financial report downloaded!") },
-                onFailure = { _messages.emit("PDF export failed: ${it.localizedMessage ?: "error"}") }
+                onSuccess = { _events.emit(WealthUiEvent.Message("PDF financial report downloaded!")) },
+                onFailure = { _events.emit(WealthUiEvent.Message("PDF export failed: ${it.localizedMessage ?: "error"}")) }
             )
         }
     }
@@ -330,7 +393,8 @@ class WealthViewModel(application: Application) : AndroidViewModel(application) 
             repository.resetAllData()
             val updated = repository.getSettingsOnce()
             NotificationScheduler.scheduleAll(appContext, updated)
-            _messages.emit("All challenge data reset to default")
+            WealthWidgetProvider.refreshAllWidgets(appContext)
+            _events.emit(WealthUiEvent.Message("All challenge data reset to default"))
         }
     }
 }

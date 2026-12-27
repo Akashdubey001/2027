@@ -23,8 +23,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,8 +47,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.ui.graphics.Color
 import com.example.data.ThemeMode
 import com.example.notifications.NotificationScheduler
+import com.example.ui.WealthUiEvent
 import com.example.ui.WealthViewModel
 import com.example.ui.components.FloatingBubbleNavBar
 import com.example.ui.components.NotificationControlsDialog
@@ -98,6 +102,9 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
     var hasNotificationPermission by remember {
         mutableStateOf(NotificationScheduler.hasNotificationPermission(context))
     }
+    var isIgnoringBattery by remember {
+        mutableStateOf(NotificationScheduler.isIgnoringBatteryOptimizations(context))
+    }
     // Triggers smooth counting & entrance animations on every app open / foreground return
     var openAnimationKey by remember { mutableIntStateOf(1) }
 
@@ -109,6 +116,7 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     hasNotificationPermission = NotificationScheduler.hasNotificationPermission(context)
+                    isIgnoringBattery = NotificationScheduler.isIgnoringBatteryOptimizations(context)
                     NotificationScheduler.scheduleAll(context, uiState.snapshot.settings)
                 }
                 else -> Unit
@@ -119,8 +127,23 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
     }
 
     LaunchedEffect(Unit) {
-        viewModel.messages.collect { message ->
-            snackbarHostState.showSnackbar(message)
+        viewModel.events.collect { event ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            when (event) {
+                is WealthUiEvent.Message -> {
+                    snackbarHostState.showSnackbar(event.text)
+                }
+                is WealthUiEvent.UndoablePaid -> {
+                    val result = snackbarHostState.showSnackbar(
+                        message = event.text,
+                        actionLabel = "UNDO",
+                        duration = SnackbarDuration.Long
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.undoDay(event.dayNumber)
+                    }
+                }
+            }
         }
     }
 
@@ -269,7 +292,9 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
                         uiState = uiState,
                         notificationsActive = notificationsActive,
                         onOpenNotifications = { showNotificationsDialog = true },
-                        onToggleDay = viewModel::toggleDay,
+                        onMarkDayPaid = viewModel::markDayPaidQuick,
+                        onUndoDay = viewModel::undoDay,
+                        onShowLockedMessage = viewModel::showLockedDayMessage,
                         onSelectFilter = viewModel::setGridFilter,
                         onSelectMonth = viewModel::setSelectedMonth,
                         onDownloadPdf = launchPdfDownload
@@ -309,7 +334,8 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
                 snackbarData = data,
                 shape = RoundedCornerShape(12.dp),
                 containerColor = MaterialTheme.colorScheme.inverseSurface,
-                contentColor = MaterialTheme.colorScheme.inverseOnSurface
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                actionColor = Color(0xFF60A5FA)
             )
         }
 
@@ -325,12 +351,15 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
         NotificationControlsDialog(
             settings = uiState.snapshot.settings,
             hasSystemPermission = hasNotificationPermission,
+            isIgnoringBatteryOptimizations = isIgnoringBattery,
             onDismiss = { showNotificationsDialog = false },
             onToggleEnabled = requestToggleNotifications,
+            onSetMorningTime = viewModel::setMorningReminderTime,
             onSetEveningTime = viewModel::setEveningReminderTime,
             onTestMorning = triggerTestMorning,
             onTestEvening = triggerTestEvening,
-            onOpenSystemSettings = { NotificationScheduler.openSystemNotificationSettings(context) }
+            onOpenSystemSettings = { NotificationScheduler.openSystemNotificationSettings(context) },
+            onOpenBatterySettings = { NotificationScheduler.openAppBatterySettings(context) }
         )
     }
 }

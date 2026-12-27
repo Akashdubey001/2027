@@ -32,7 +32,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -40,10 +44,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.DayUndoState
+import com.example.data.WealthRepository
 import com.example.ui.GridFilter
 import com.example.ui.WealthUiState
 import com.example.ui.components.NotificationBellButton
@@ -62,6 +73,7 @@ import com.example.ui.components.WealthCard
 import com.example.ui.components.liquidPress
 import com.example.ui.theme.LocalWealthColors
 import com.example.util.ChallengeCalendar
+import kotlinx.coroutines.delay
 
 private val TileShape = RoundedCornerShape(12.dp)
 
@@ -70,7 +82,9 @@ fun Grid365Screen(
     uiState: WealthUiState,
     notificationsActive: Boolean,
     onOpenNotifications: () -> Unit,
-    onToggleDay: (Int) -> Unit,
+    onMarkDayPaid: (Int) -> Unit,
+    onUndoDay: (Int) -> Unit,
+    onShowLockedMessage: (Int) -> Unit,
     onSelectFilter: (GridFilter) -> Unit,
     onSelectMonth: (Int?) -> Unit,
     onDownloadPdf: () -> Unit,
@@ -79,7 +93,19 @@ fun Grid365Screen(
     val wealthColors = LocalWealthColors.current
     val haptics = LocalHapticFeedback.current
     val paidSet = uiState.snapshot.paidDaysSet
+    val paidAtMap = uiState.paidAtMap
     val gridState = rememberLazyGridState()
+
+    var pendingUndoDay by remember { mutableStateOf<Int?>(null) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Refresh lock/undo indicator once per minute while Grid is visible
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
 
     val filteredDays by remember(paidSet, uiState.gridFilter, uiState.selectedMonthIndex) {
         derivedStateOf {
@@ -342,6 +368,12 @@ fun Grid365Screen(
                     ) { dayNumber ->
                         val isPaid = paidSet.contains(dayNumber)
                         val isToday = dayNumber == uiState.todayDay
+                        val paidAtMillis = if (isPaid) paidAtMap[dayNumber] else null
+                        val undoState = if (isPaid) {
+                            WealthRepository.getDayUndoState(true, paidAtMillis, nowMillis)
+                        } else {
+                            DayUndoState.UNPAID
+                        }
                         val interactionSource = remember { MutableInteractionSource() }
 
                         Box(
@@ -363,7 +395,22 @@ fun Grid365Screen(
                                     indication = null
                                 ) {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onToggleDay(dayNumber)
+                                    val freshNow = System.currentTimeMillis()
+                                    nowMillis = freshNow
+                                    if (!isPaid) {
+                                        onMarkDayPaid(dayNumber)
+                                    } else {
+                                        val liveState = WealthRepository.getDayUndoState(
+                                            isPaid = true,
+                                            paidAtMillis = paidAtMap[dayNumber],
+                                            nowMillis = freshNow
+                                        )
+                                        if (liveState == DayUndoState.UNDOABLE) {
+                                            pendingUndoDay = dayNumber
+                                        } else {
+                                            onShowLockedMessage(dayNumber)
+                                        }
+                                    }
                                 }
                                 .padding(6.dp)
                                 .testTag("day_tile_$dayNumber")
@@ -392,6 +439,24 @@ fun Grid365Screen(
                                         modifier = Modifier.size(11.dp)
                                     )
                                 }
+                                if (undoState == DayUndoState.UNDOABLE) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(primaryBlue)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = "Permanently locked",
+                                        tint = paidTextColor.copy(alpha = 0.72f),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(11.dp)
+                                    )
+                                }
                             }
 
                             Column(
@@ -417,5 +482,72 @@ fun Grid365Screen(
                 }
             }
         }
+    }
+
+    pendingUndoDay?.let { targetDay ->
+        val freshNow = System.currentTimeMillis()
+        val minsLeft = WealthRepository.remainingUndoMinutes(paidAtMap[targetDay], freshNow)
+        val canStillUndo = minsLeft > 0
+
+        AlertDialog(
+            onDismissRequest = { pendingUndoDay = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = if (canStillUndo) {
+                        "Undo Day $targetDay (₹$targetDay)?"
+                    } else {
+                        "Day $targetDay is locked"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Text(
+                    text = if (canStillUndo) {
+                        "$minsLeft min left before this payment locks permanently."
+                    } else {
+                        "The 60-minute undo window has ended. This payment is permanent."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                if (canStillUndo) {
+                    Button(
+                        onClick = {
+                            pendingUndoDay = null
+                            onUndoDay(targetDay)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = wealthColors.rose),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("confirm_undo_day_button")
+                    ) {
+                        Text("Undo")
+                    }
+                } else {
+                    Button(
+                        onClick = { pendingUndoDay = null },
+                        colors = ButtonDefaults.buttonColors(containerColor = wealthColors.primaryBlue),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("OK")
+                    }
+                }
+            },
+            dismissButton = {
+                if (canStillUndo) {
+                    TextButton(
+                        onClick = { pendingUndoDay = null },
+                        modifier = Modifier.testTag("keep_undo_day_button")
+                    ) {
+                        Text("Keep")
+                    }
+                }
+            }
+        )
     }
 }

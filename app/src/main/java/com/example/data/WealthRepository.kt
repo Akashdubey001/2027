@@ -36,10 +36,51 @@ data class WealthSnapshot(
         get() = if (daysCompleted == 0) 0.0 else gridSaved / daysCompleted.toDouble()
 }
 
+enum class DayUndoState {
+    UNPAID,
+    UNDOABLE,
+    LOCKED
+}
+
+data class WidgetSummaryData(
+    val totalNetWealth: Double,
+    val daysCompleted: Int,
+    val streakState: com.example.util.StreakState
+)
+
 class WealthRepository(
     private val database: WealthDatabase,
     private val preferences: WealthPreferences
 ) {
+    companion object {
+        const val UNDO_WINDOW_MILLIS: Long = 60L * 60L * 1000L
+
+        fun getDayUndoState(
+            isPaid: Boolean,
+            paidAtMillis: Long?,
+            nowMillis: Long = System.currentTimeMillis()
+        ): DayUndoState {
+            if (!isPaid) return DayUndoState.UNPAID
+            if (paidAtMillis == null || paidAtMillis <= 0L) return DayUndoState.LOCKED
+            val elapsed = nowMillis - paidAtMillis
+            return if (elapsed in 0L until UNDO_WINDOW_MILLIS) {
+                DayUndoState.UNDOABLE
+            } else {
+                DayUndoState.LOCKED
+            }
+        }
+
+        fun remainingUndoMinutes(
+            paidAtMillis: Long?,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Int {
+            if (paidAtMillis == null || paidAtMillis <= 0L) return 0
+            val remainingMillis = (UNDO_WINDOW_MILLIS - (nowMillis - paidAtMillis)).coerceAtLeast(0L)
+            if (remainingMillis <= 0L) return 0
+            return ((remainingMillis + 59_999L) / 60_000L).toInt().coerceIn(1, 60)
+        }
+    }
+
     private val dao = database.wealthDao()
 
     val wealthSnapshotFlow: Flow<WealthSnapshot> = combine(
@@ -105,23 +146,25 @@ class WealthRepository(
     suspend fun toggleDayPaid(dayNumber: Int): Boolean {
         val validDay = dayNumber.coerceIn(1, ChallengeCalendar.TOTAL_DAYS)
         val current = dao.getDayOnce(validDay)
-        val newPaid = !(current?.isPaid ?: false)
-        val now = System.currentTimeMillis()
-        dao.upsertDay(
-            ChallengeDayEntity(
-                dayNumber = validDay,
-                isPaid = newPaid,
-                paidAtMillis = if (newPaid) now else null
-            )
-        )
-        if (newPaid) {
-            recordStreakCompletion(validDay, now)
+        val isCurrentlyPaid = current?.isPaid ?: false
+        if (!isCurrentlyPaid) {
+            markDayPaid(validDay, paid = true)
+            return true
         }
-        return newPaid
+        val result = undoDayPayment(validDay)
+        return result.isFailure
     }
 
-    suspend fun markDayPaid(dayNumber: Int, paid: Boolean = true) {
+    /**
+     * Marks a day as paid (with undo timestamp + streak snapshot) or unmarks it directly.
+     * Returns true if the day was newly transitioned to paid.
+     */
+    suspend fun markDayPaid(dayNumber: Int, paid: Boolean = true): Boolean {
         val validDay = dayNumber.coerceIn(1, ChallengeCalendar.TOTAL_DAYS)
+        val existing = dao.getDayOnce(validDay)
+        if (paid && existing?.isPaid == true) {
+            return false
+        }
         val now = System.currentTimeMillis()
         dao.upsertDay(
             ChallengeDayEntity(
@@ -132,13 +175,67 @@ class WealthRepository(
         )
         if (paid) {
             recordStreakCompletion(validDay, now)
+            return true
         }
+        return false
+    }
+
+    /**
+     * Undoes a paid day ONLY if it is still within the 60-minute undo window.
+     * Safely rolls back today's streak if no other day remains paid today.
+     */
+    suspend fun undoDayPayment(
+        dayNumber: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<String> {
+        val validDay = dayNumber.coerceIn(1, ChallengeCalendar.TOTAL_DAYS)
+        val existing = dao.getDayOnce(validDay)
+            ?: return Result.failure(IllegalStateException("Day $validDay not found"))
+        if (!existing.isPaid) {
+            return Result.failure(IllegalStateException("Day $validDay is not paid"))
+        }
+        val undoState = getDayUndoState(existing.isPaid, existing.paidAtMillis, nowMillis)
+        if (undoState != DayUndoState.UNDOABLE) {
+            return Result.failure(IllegalStateException("Day $validDay is permanently locked"))
+        }
+
+        dao.upsertDay(
+            ChallengeDayEntity(
+                dayNumber = validDay,
+                isPaid = false,
+                paidAtMillis = null
+            )
+        )
+
+        val todayEpoch = ChallengeCalendar.localDayEpoch(nowMillis)
+        val settings = preferences.getSettingsOnce()
+        val remainingPaidToday = dao.getAllDaysOnce().any { day ->
+            day.isPaid && day.paidAtMillis != null &&
+                ChallengeCalendar.localDayEpoch(day.paidAtMillis) == todayEpoch
+        }
+
+        if (!remainingPaidToday && settings.streakAwardedDateEpoch == todayEpoch) {
+            preferences.restorePreviousStreak()
+        } else if (settings.lastCompletedChallengeDay == validDay) {
+            val maxPaidDay = dao.getAllDaysOnce()
+                .filter { it.isPaid }
+                .maxOfOrNull { it.dayNumber } ?: 0
+            preferences.updateStreakProgress(
+                streakCount = settings.streakCount,
+                bestStreak = settings.bestStreak,
+                lastStreakDateEpoch = settings.lastStreakDateEpoch,
+                lastCompletedChallengeDay = maxPaidDay
+            )
+        }
+
+        return Result.success("Day $validDay undone")
     }
 
     private suspend fun recordStreakCompletion(dayNumber: Int, nowMillis: Long) {
         val settings = preferences.getSettingsOnce()
         val todayEpoch = ChallengeCalendar.localDayEpoch(nowMillis)
-        val newStreak = if (settings.lastStreakDateEpoch == todayEpoch) {
+        val isFirstPaymentToday = settings.lastStreakDateEpoch != todayEpoch
+        val newStreak = if (!isFirstPaymentToday) {
             settings.streakCount.coerceAtLeast(1)
         } else {
             // Awards +1 streak on consecutive day OR restores & continues (+1) when catching up after a miss
@@ -146,12 +243,28 @@ class WealthRepository(
         }
         val newBest = maxOf(settings.bestStreak, newStreak)
         val newLastDay = maxOf(settings.lastCompletedChallengeDay, dayNumber)
-        preferences.updateStreakProgress(
-            streakCount = newStreak,
-            bestStreak = newBest,
-            lastStreakDateEpoch = todayEpoch,
-            lastCompletedChallengeDay = newLastDay
-        )
+
+        if (isFirstPaymentToday) {
+            preferences.updateStreakWithSnapshot(
+                newStreakCount = newStreak,
+                newBestStreak = newBest,
+                newLastStreakDateEpoch = todayEpoch,
+                newLastCompletedChallengeDay = newLastDay,
+                prevStreakCount = settings.streakCount,
+                prevBestStreak = settings.bestStreak,
+                prevLastStreakDateEpoch = settings.lastStreakDateEpoch,
+                prevLastCompletedChallengeDay = settings.lastCompletedChallengeDay,
+                awardedDayNumber = dayNumber,
+                awardedDateEpoch = todayEpoch
+            )
+        } else {
+            preferences.updateStreakProgress(
+                streakCount = newStreak,
+                bestStreak = newBest,
+                lastStreakDateEpoch = todayEpoch,
+                lastCompletedChallengeDay = newLastDay
+            )
+        }
     }
 
     suspend fun getStreakStateOnce(nowMillis: Long = System.currentTimeMillis()): com.example.util.StreakState {
@@ -164,6 +277,28 @@ class WealthRepository(
             lastStreakDateEpoch = settings.lastStreakDateEpoch,
             lastCompletedChallengeDay = settings.lastCompletedChallengeDay,
             nowMillis = nowMillis
+        )
+    }
+
+    suspend fun getWidgetSummaryOnce(nowMillis: Long = System.currentTimeMillis()): WidgetSummaryData {
+        val settings = preferences.getSettingsOnce()
+        val days = dao.getAllDaysOnce()
+        val paidSet = days.filter { it.isPaid }.map { it.dayNumber }.toSet()
+        val gridTotal = paidSet.sum().toDouble()
+        val mfTotal = dao.getMutualFundEntriesOnce().sumOf { it.amount }
+        val goalsTotal = dao.getAllContributionsOnce().sumOf { it.amount }
+        val streakState = ChallengeCalendar.buildStreakState(
+            paidDays = paidSet,
+            streakCount = settings.streakCount,
+            bestStreak = settings.bestStreak,
+            lastStreakDateEpoch = settings.lastStreakDateEpoch,
+            lastCompletedChallengeDay = settings.lastCompletedChallengeDay,
+            nowMillis = nowMillis
+        )
+        return WidgetSummaryData(
+            totalNetWealth = gridTotal + mfTotal + goalsTotal,
+            daysCompleted = paidSet.size,
+            streakState = streakState
         )
     }
 
@@ -225,6 +360,9 @@ class WealthRepository(
     // Settings mutations
     suspend fun setNotificationsEnabled(enabled: Boolean) =
         preferences.setNotificationsEnabled(enabled)
+
+    suspend fun setMorningTime(hour: Int, minute: Int) =
+        preferences.setMorningTime(hour, minute)
 
     suspend fun setEveningTime(hour: Int, minute: Int) =
         preferences.setEveningTime(hour, minute)

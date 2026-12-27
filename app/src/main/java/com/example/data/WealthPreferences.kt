@@ -36,7 +36,13 @@ data class UserSettings(
     val streakCount: Int = 0,
     val bestStreak: Int = 0,
     val lastStreakDateEpoch: Long = 0L,
-    val lastCompletedChallengeDay: Int = 0
+    val lastCompletedChallengeDay: Int = 0,
+    val prevStreakCount: Int = 0,
+    val prevBestStreak: Int = 0,
+    val prevLastStreakDateEpoch: Long = 0L,
+    val prevLastCompletedChallengeDay: Int = 0,
+    val streakAwardedDayNumber: Int = 0,
+    val streakAwardedDateEpoch: Long = 0L
 )
 
 class WealthPreferences(private val context: Context) {
@@ -55,6 +61,12 @@ class WealthPreferences(private val context: Context) {
         val BEST_STREAK = intPreferencesKey("best_streak")
         val LAST_STREAK_DATE_EPOCH = longPreferencesKey("last_streak_date_epoch")
         val LAST_COMPLETED_CHALLENGE_DAY = intPreferencesKey("last_completed_challenge_day")
+        val PREV_STREAK_COUNT = intPreferencesKey("prev_streak_count")
+        val PREV_BEST_STREAK = intPreferencesKey("prev_best_streak")
+        val PREV_LAST_STREAK_DATE_EPOCH = longPreferencesKey("prev_last_streak_date_epoch")
+        val PREV_LAST_COMPLETED_CHALLENGE_DAY = intPreferencesKey("prev_last_completed_challenge_day")
+        val STREAK_AWARDED_DAY_NUMBER = intPreferencesKey("streak_awarded_day_number")
+        val STREAK_AWARDED_DATE_EPOCH = longPreferencesKey("streak_awarded_date_epoch")
     }
 
     val settingsFlow: Flow<UserSettings> = context.wealthDataStore.data.map { prefs ->
@@ -72,7 +84,13 @@ class WealthPreferences(private val context: Context) {
             streakCount = prefs[Keys.STREAK_COUNT] ?: 0,
             bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
             lastStreakDateEpoch = prefs[Keys.LAST_STREAK_DATE_EPOCH] ?: 0L,
-            lastCompletedChallengeDay = prefs[Keys.LAST_COMPLETED_CHALLENGE_DAY] ?: 0
+            lastCompletedChallengeDay = prefs[Keys.LAST_COMPLETED_CHALLENGE_DAY] ?: 0,
+            prevStreakCount = prefs[Keys.PREV_STREAK_COUNT] ?: 0,
+            prevBestStreak = prefs[Keys.PREV_BEST_STREAK] ?: 0,
+            prevLastStreakDateEpoch = prefs[Keys.PREV_LAST_STREAK_DATE_EPOCH] ?: 0L,
+            prevLastCompletedChallengeDay = prefs[Keys.PREV_LAST_COMPLETED_CHALLENGE_DAY] ?: 0,
+            streakAwardedDayNumber = prefs[Keys.STREAK_AWARDED_DAY_NUMBER] ?: 0,
+            streakAwardedDateEpoch = prefs[Keys.STREAK_AWARDED_DATE_EPOCH] ?: 0L
         )
     }
 
@@ -80,6 +98,15 @@ class WealthPreferences(private val context: Context) {
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {
         context.wealthDataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setMorningTime(hour: Int, minute: Int) {
+        val clampedHour = hour.coerceIn(6, 12)
+        val clampedMinute = minute.coerceIn(0, 59)
+        context.wealthDataStore.edit {
+            it[Keys.MORNING_HOUR] = clampedHour
+            it[Keys.MORNING_MINUTE] = clampedMinute
+        }
     }
 
     suspend fun setEveningTime(hour: Int, minute: Int) {
@@ -120,11 +147,54 @@ class WealthPreferences(private val context: Context) {
         }
     }
 
+    suspend fun updateStreakWithSnapshot(
+        newStreakCount: Int,
+        newBestStreak: Int,
+        newLastStreakDateEpoch: Long,
+        newLastCompletedChallengeDay: Int,
+        prevStreakCount: Int,
+        prevBestStreak: Int,
+        prevLastStreakDateEpoch: Long,
+        prevLastCompletedChallengeDay: Int,
+        awardedDayNumber: Int,
+        awardedDateEpoch: Long
+    ) {
+        context.wealthDataStore.edit {
+            it[Keys.PREV_STREAK_COUNT] = prevStreakCount.coerceAtLeast(0)
+            it[Keys.PREV_BEST_STREAK] = prevBestStreak.coerceAtLeast(0)
+            it[Keys.PREV_LAST_STREAK_DATE_EPOCH] = prevLastStreakDateEpoch
+            it[Keys.PREV_LAST_COMPLETED_CHALLENGE_DAY] = prevLastCompletedChallengeDay
+            it[Keys.STREAK_AWARDED_DAY_NUMBER] = awardedDayNumber
+            it[Keys.STREAK_AWARDED_DATE_EPOCH] = awardedDateEpoch
+
+            it[Keys.STREAK_COUNT] = newStreakCount.coerceAtLeast(0)
+            it[Keys.BEST_STREAK] = newBestStreak.coerceAtLeast(newStreakCount)
+            it[Keys.LAST_STREAK_DATE_EPOCH] = newLastStreakDateEpoch
+            it[Keys.LAST_COMPLETED_CHALLENGE_DAY] = newLastCompletedChallengeDay
+        }
+    }
+
+    suspend fun restorePreviousStreak() {
+        context.wealthDataStore.edit { prefs ->
+            val prevStreak = prefs[Keys.PREV_STREAK_COUNT] ?: 0
+            val prevBest = prefs[Keys.PREV_BEST_STREAK] ?: 0
+            val prevEpoch = prefs[Keys.PREV_LAST_STREAK_DATE_EPOCH] ?: 0L
+            val prevDay = prefs[Keys.PREV_LAST_COMPLETED_CHALLENGE_DAY] ?: 0
+
+            prefs[Keys.STREAK_COUNT] = prevStreak.coerceAtLeast(0)
+            prefs[Keys.BEST_STREAK] = prevBest.coerceAtLeast(prevStreak)
+            prefs[Keys.LAST_STREAK_DATE_EPOCH] = prevEpoch
+            prefs[Keys.LAST_COMPLETED_CHALLENGE_DAY] = prevDay
+            prefs[Keys.STREAK_AWARDED_DAY_NUMBER] = 0
+            prefs[Keys.STREAK_AWARDED_DATE_EPOCH] = 0L
+        }
+    }
+
     suspend fun restoreSettings(settings: UserSettings) {
         context.wealthDataStore.edit {
             it[Keys.NOTIFICATIONS_ENABLED] = settings.notificationsEnabled
-            it[Keys.MORNING_HOUR] = settings.morningHour
-            it[Keys.MORNING_MINUTE] = settings.morningMinute
+            it[Keys.MORNING_HOUR] = settings.morningHour.coerceIn(6, 12)
+            it[Keys.MORNING_MINUTE] = settings.morningMinute.coerceIn(0, 59)
             it[Keys.EVENING_HOUR] = settings.eveningHour
             it[Keys.EVENING_MINUTE] = settings.eveningMinute
             it[Keys.MONTHLY_INCOME] = settings.monthlyIncome
@@ -135,6 +205,12 @@ class WealthPreferences(private val context: Context) {
             it[Keys.BEST_STREAK] = settings.bestStreak.coerceAtLeast(settings.streakCount)
             it[Keys.LAST_STREAK_DATE_EPOCH] = settings.lastStreakDateEpoch
             it[Keys.LAST_COMPLETED_CHALLENGE_DAY] = settings.lastCompletedChallengeDay
+            it[Keys.PREV_STREAK_COUNT] = settings.prevStreakCount.coerceAtLeast(0)
+            it[Keys.PREV_BEST_STREAK] = settings.prevBestStreak.coerceAtLeast(0)
+            it[Keys.PREV_LAST_STREAK_DATE_EPOCH] = settings.prevLastStreakDateEpoch
+            it[Keys.PREV_LAST_COMPLETED_CHALLENGE_DAY] = settings.prevLastCompletedChallengeDay
+            it[Keys.STREAK_AWARDED_DAY_NUMBER] = settings.streakAwardedDayNumber
+            it[Keys.STREAK_AWARDED_DATE_EPOCH] = settings.streakAwardedDateEpoch
         }
     }
 

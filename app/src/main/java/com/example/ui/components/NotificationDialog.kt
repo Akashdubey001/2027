@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
@@ -105,15 +108,19 @@ fun NotificationBellButton(
 fun NotificationControlsDialog(
     settings: UserSettings,
     hasSystemPermission: Boolean,
+    isIgnoringBatteryOptimizations: Boolean,
     onDismiss: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
+    onSetMorningTime: (Int, Int) -> Unit,
     onSetEveningTime: (Int, Int) -> Unit,
     onTestMorning: () -> Unit,
     onTestEvening: () -> Unit,
-    onOpenSystemSettings: () -> Unit
+    onOpenSystemSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit
 ) {
     val wealthColors = LocalWealthColors.current
     val haptics = LocalHapticFeedback.current
+    val morningLabel = ChallengeCalendar.formatTime12Hour(settings.morningHour, settings.morningMinute)
     val eveningMinutesFrom7Pm = ((settings.eveningHour - 19) * 60 + settings.eveningMinute).coerceIn(0, 60)
     var sliderMinutes by remember(eveningMinutesFrom7Pm) { mutableFloatStateOf(eveningMinutesFrom7Pm.toFloat()) }
 
@@ -152,7 +159,10 @@ fun NotificationControlsDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 if (!hasSystemPermission) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -183,45 +193,81 @@ fun NotificationControlsDialog(
                     }
                 }
 
-                // Morning row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                // Morning row + minimal time selector chips
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WbSunny,
-                            contentDescription = null,
-                            tint = wealthColors.primaryBlue,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "Morning · 9:00 AM",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WbSunny,
+                                contentDescription = null,
+                                tint = wealthColors.primaryBlue,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = "Daily amount reminder",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Morning · $morningLabel",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Daily amount + Pay button",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onTestMorning,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("dialog_test_morning")
+                        ) {
+                            Text("Test", fontSize = 13.sp)
                         }
                     }
-                    OutlinedButton(
-                        onClick = onTestMorning,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("dialog_test_morning")
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Test", fontSize = 13.sp)
+                        listOf(
+                            Triple(8, 0, "8 AM"),
+                            Triple(9, 0, "9 AM"),
+                            Triple(10, 0, "10 AM")
+                        ).forEach { (h, m, lbl) ->
+                            val selected = settings.morningHour == h && settings.morningMinute == m
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSetMorningTime(h, m)
+                                },
+                                label = { Text(lbl, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = wealthColors.primaryBlueSoft,
+                                    selectedLabelColor = wealthColors.primaryBlue
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    selectedBorderColor = wealthColors.primaryBlue.copy(alpha = 0.35f),
+                                    borderColor = wealthColors.hairline
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dialog_morning_chip_$h")
+                            )
+                        }
                     }
                 }
 
@@ -316,6 +362,52 @@ fun NotificationControlsDialog(
                                 ),
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                    }
+                }
+
+                if (!isIgnoringBatteryOptimizations) {
+                    HorizontalDivider(color = wealthColors.hairline)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = wealthColors.primaryBlueSoft,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BatteryChargingFull,
+                                contentDescription = null,
+                                tint = wealthColors.primaryBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Keep reminders on time",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Battery → Unrestricted",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = onOpenBatterySettings,
+                                modifier = Modifier.testTag("dialog_battery_settings_button")
+                            ) {
+                                Text(
+                                    text = "Fix",
+                                    color = wealthColors.primaryBlue,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }

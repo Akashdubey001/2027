@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Wealth</string>
+    <string name="widget_wealth_description">Minimal live net wealth, streak, and one-tap daily pay</string>
 </resources>
