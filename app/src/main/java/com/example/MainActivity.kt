@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -27,12 +29,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -55,6 +60,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,13 +98,20 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
     var hasNotificationPermission by remember {
         mutableStateOf(NotificationScheduler.hasNotificationPermission(context))
     }
+    // Triggers smooth counting & entrance animations on every app open / foreground return
+    var openAnimationKey by remember { mutableIntStateOf(1) }
 
-    // Re-sync permission state & reschedule alarms cleanly on every resume (Android 7–17)
     DisposableEffect(lifecycleOwner, uiState.snapshot.settings) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasNotificationPermission = NotificationScheduler.hasNotificationPermission(context)
-                NotificationScheduler.scheduleAll(context, uiState.snapshot.settings)
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    openAnimationKey += 1
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    hasNotificationPermission = NotificationScheduler.hasNotificationPermission(context)
+                    NotificationScheduler.scheduleAll(context, uiState.snapshot.settings)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -176,15 +189,36 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
 
     val launchPdfDownload: () -> Unit = {
         val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        pdfCreateLauncher.launch("2027_Wealth_Report_$dateStamp.pdf")
+        pdfCreateLauncher.launch("Wealth_Report_$dateStamp.pdf")
     }
 
     val launchJsonExport: () -> Unit = {
         val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        jsonExportLauncher.launch("2027_Wealth_Backup_$dateStamp.json")
+        jsonExportLauncher.launch("Wealth_Backup_$dateStamp.json")
     }
 
     val notificationsActive = uiState.snapshot.settings.notificationsEnabled && hasNotificationPermission
+
+    // Fluid OriginOS-inspired spring fling behavior for smooth water-like page transitions
+    val liquidFlingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        snapAnimationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = 320f
+        )
+    )
+
+    val navigateToTab: (Int) -> Unit = { index ->
+        coroutineScope.launch {
+            pagerState.animateScrollToPage(
+                page = index,
+                animationSpec = spring(
+                    dampingRatio = 0.72f,
+                    stiffness = 320f
+                )
+            )
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -193,51 +227,74 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
     ) {
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 1,
+            flingBehavior = liquidFlingBehavior,
             modifier = Modifier.fillMaxSize()
         ) { page ->
-            when (page) {
-                0 -> HomeScreen(
-                    uiState = uiState,
-                    notificationsActive = notificationsActive,
-                    onOpenNotifications = { showNotificationsDialog = true },
-                    onQuickMarkDay = viewModel::markDayPaidQuick,
-                    onOpenGrid = { coroutineScope.launch { pagerState.animateScrollToPage(1) } },
-                    onCycleTheme = viewModel::setThemeMode,
-                    onDownloadPdf = launchPdfDownload,
-                    onExportJson = launchJsonExport,
-                    onRestoreJson = { jsonImportLauncher.launch(arrayOf("application/json", "text/*")) },
-                    onResetAll = viewModel::resetAllData
-                )
+            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+            val absOffset = abs(pageOffset).coerceIn(0f, 1f)
 
-                1 -> Grid365Screen(
-                    uiState = uiState,
-                    notificationsActive = notificationsActive,
-                    onOpenNotifications = { showNotificationsDialog = true },
-                    onToggleDay = viewModel::toggleDay,
-                    onSelectFilter = viewModel::setGridFilter,
-                    onSelectMonth = viewModel::setSelectedMonth,
-                    onDownloadPdf = launchPdfDownload
-                )
+            // Soft OriginOS liquid-water elastic depth/parallax transition between tabs
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val scale = 1f - 0.045f * absOffset
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = 1f - 0.20f * absOffset
+                        translationX = pageOffset * -size.width * 0.06f
+                        transformOrigin = TransformOrigin(
+                            pivotFractionX = if (pageOffset >= 0f) 1f else 0f,
+                            pivotFractionY = 0.5f
+                        )
+                    }
+            ) {
+                when (page) {
+                    0 -> HomeScreen(
+                        uiState = uiState,
+                        openAnimationKey = openAnimationKey,
+                        notificationsActive = notificationsActive,
+                        onOpenNotifications = { showNotificationsDialog = true },
+                        onQuickMarkDay = viewModel::markDayPaidQuick,
+                        onOpenGrid = { navigateToTab(1) },
+                        onCycleTheme = viewModel::setThemeMode,
+                        onDownloadPdf = launchPdfDownload,
+                        onExportJson = launchJsonExport,
+                        onRestoreJson = { jsonImportLauncher.launch(arrayOf("application/json", "text/*")) },
+                        onResetAll = viewModel::resetAllData
+                    )
 
-                2 -> GoalsMfScreen(
-                    uiState = uiState,
-                    notificationsActive = notificationsActive,
-                    onOpenNotifications = { showNotificationsDialog = true },
-                    onAddMfEntry = viewModel::addMutualFundSip,
-                    onDeleteMfEntry = viewModel::deleteMutualFundEntry,
-                    onAddGoal = viewModel::addSavingsGoal,
-                    onDeleteGoal = viewModel::deleteGoal,
-                    onAddGoalContribution = viewModel::addGoalContribution,
-                    onDeleteGoalContribution = viewModel::deleteGoalContribution
-                )
+                    1 -> Grid365Screen(
+                        uiState = uiState,
+                        notificationsActive = notificationsActive,
+                        onOpenNotifications = { showNotificationsDialog = true },
+                        onToggleDay = viewModel::toggleDay,
+                        onSelectFilter = viewModel::setGridFilter,
+                        onSelectMonth = viewModel::setSelectedMonth,
+                        onDownloadPdf = launchPdfDownload
+                    )
 
-                3 -> PlannerScreen(
-                    uiState = uiState,
-                    notificationsActive = notificationsActive,
-                    onOpenNotifications = { showNotificationsDialog = true },
-                    onUpdateIncome = viewModel::setMonthlyIncome,
-                    onUpdateProjection = viewModel::setProjectionParams
-                )
+                    2 -> GoalsMfScreen(
+                        uiState = uiState,
+                        notificationsActive = notificationsActive,
+                        onOpenNotifications = { showNotificationsDialog = true },
+                        onAddMfEntry = viewModel::addMutualFundSip,
+                        onDeleteMfEntry = viewModel::deleteMutualFundEntry,
+                        onAddGoal = viewModel::addSavingsGoal,
+                        onDeleteGoal = viewModel::deleteGoal,
+                        onAddGoalContribution = viewModel::addGoalContribution,
+                        onDeleteGoalContribution = viewModel::deleteGoalContribution
+                    )
+
+                    3 -> PlannerScreen(
+                        uiState = uiState,
+                        notificationsActive = notificationsActive,
+                        onOpenNotifications = { showNotificationsDialog = true },
+                        onUpdateIncome = viewModel::setMonthlyIncome,
+                        onUpdateProjection = viewModel::setProjectionParams
+                    )
+                }
             }
         }
 
@@ -258,9 +315,8 @@ private fun WealthChallengeRoot(viewModel: WealthViewModel) {
 
         FloatingBubbleNavBar(
             selectedIndex = pagerState.currentPage,
-            onSelectTab = { index ->
-                coroutineScope.launch { pagerState.animateScrollToPage(index) }
-            },
+            pagerPosition = pagerState.currentPage + pagerState.currentPageOffsetFraction,
+            onSelectTab = navigateToTab,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
     }

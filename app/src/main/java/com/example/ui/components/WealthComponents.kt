@@ -74,18 +74,23 @@ fun AnimatedProgressRing(
     daysDone: Int,
     totalDays: Int,
     modifier: Modifier = Modifier,
+    replayKey: Int = 0,
     size: Dp = 112.dp,
     strokeWidth: Dp = 10.dp
 ) {
     val wealthColors = LocalWealthColors.current
-    val animatedProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessVeryLow
-        ),
-        label = "ring_progress"
+    val animatedProgress = rememberAnimatedFloatValue(
+        target = progress.coerceIn(0f, 1f),
+        replayKey = replayKey,
+        durationMillis = 950,
+        delayMillis = 120
     )
+    val animatedDays = rememberAnimatedFloatValue(
+        target = daysDone.toFloat(),
+        replayKey = replayKey,
+        durationMillis = 900,
+        delayMillis = 120
+    ).toInt()
     val trackColor = wealthColors.primaryBlueSoft
     val arcColor = wealthColors.primaryBlue
 
@@ -132,7 +137,7 @@ fun AnimatedProgressRing(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "$daysDone/$totalDays",
+                text = "$animatedDays/$totalDays",
                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

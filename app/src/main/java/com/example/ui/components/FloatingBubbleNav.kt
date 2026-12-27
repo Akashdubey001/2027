@@ -1,9 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,13 +45,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LocalWealthColors
+import kotlin.math.abs
+import kotlin.math.sin
 
 enum class WealthTab(
     val label: String,
@@ -71,12 +72,14 @@ enum class WealthTab(
 @Composable
 fun FloatingBubbleNavBar(
     selectedIndex: Int,
+    pagerPosition: Float,
     onSelectTab: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val wealthColors = LocalWealthColors.current
     val tabs = WealthTab.entries
     val pillShape = RoundedCornerShape(30.dp)
+    val density = LocalDensity.current
 
     Box(
         modifier = modifier
@@ -105,22 +108,22 @@ fun FloatingBubbleNavBar(
                 )
                 .padding(horizontal = 5.dp, vertical = 5.dp)
         ) {
-            val itemWidth = maxWidth / tabs.size
-            val indicatorOffset by animateDpAsState(
-                targetValue = itemWidth * selectedIndex,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
-                ),
-                label = "bubble_indicator_offset"
-            )
+            val itemWidthPx = with(density) { (maxWidth / tabs.size).toPx() }
+            val clampedPos = pagerPosition.coerceIn(0f, (tabs.size - 1).toFloat())
+            // OriginOS-style water droplet stretch peaking mid-transition between tabs
+            val fractional = abs(clampedPos - clampedPos.toInt().toFloat())
+            val liquidWave = sin(fractional * Math.PI).toFloat()
 
-            // Crisp active-tab indicator pill
+            // Real-time GPU-accelerated liquid active-tab indicator pill (zero layout thrash)
             Box(
                 modifier = Modifier
-                    .offset(x = indicatorOffset)
-                    .width(itemWidth)
+                    .width(maxWidth / tabs.size)
                     .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = clampedPos * itemWidthPx
+                        scaleX = 1f + 0.14f * liquidWave
+                        scaleY = 1f - 0.08f * liquidWave
+                    }
                     .clip(RoundedCornerShape(26.dp))
                     .background(wealthColors.primaryBlueSoft)
             )
@@ -138,17 +141,21 @@ fun FloatingBubbleNavBar(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
+                        animationSpec = tween(durationMillis = 200),
                         label = "nav_icon_tint"
                     )
+                    val iconScale = 1f + 0.08f * (1f - abs(clampedPos - index).coerceIn(0f, 1f))
+                    val interactionSource = remember { MutableInteractionSource() }
 
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(26.dp))
+                            .liquidPress(interactionSource, pressedScale = 0.90f)
                             .testTag(tab.testTag)
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = interactionSource,
                                 indication = ripple(
                                     bounded = true,
                                     color = wealthColors.primaryBlue.copy(alpha = 0.16f)
@@ -159,7 +166,11 @@ fun FloatingBubbleNavBar(
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
                         ) {
                             Icon(
                                 imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,

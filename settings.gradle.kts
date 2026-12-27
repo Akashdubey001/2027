@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "2027 Wealth Challenge"
+rootProject.name = "Wealth"
 
 include(":app")

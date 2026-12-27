@@ -1,14 +1,10 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,7 +39,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -63,8 +59,11 @@ import com.example.ui.GridFilter
 import com.example.ui.WealthUiState
 import com.example.ui.components.NotificationBellButton
 import com.example.ui.components.WealthCard
+import com.example.ui.components.liquidPress
 import com.example.ui.theme.LocalWealthColors
 import com.example.util.ChallengeCalendar
+
+private val TileShape = RoundedCornerShape(12.dp)
 
 @Composable
 fun Grid365Screen(
@@ -80,6 +79,7 @@ fun Grid365Screen(
     val wealthColors = LocalWealthColors.current
     val haptics = LocalHapticFeedback.current
     val paidSet = uiState.snapshot.paidDaysSet
+    val gridState = rememberLazyGridState()
 
     val filteredDays by remember(paidSet, uiState.gridFilter, uiState.selectedMonthIndex) {
         derivedStateOf {
@@ -89,20 +89,40 @@ fun Grid365Screen(
                 val m = ChallengeCalendar.months2027[uiState.selectedMonthIndex]
                 m.startDayOfYear..m.endDayOfYear
             }
-            range.filter { day ->
-                val isPaid = paidSet.contains(day)
-                when (uiState.gridFilter) {
-                    GridFilter.ALL -> true
-                    GridFilter.PENDING -> !isPaid
-                    GridFilter.PAID -> isPaid
-                }
+            when (uiState.gridFilter) {
+                GridFilter.ALL -> range.toList()
+                GridFilter.PENDING -> range.filter { !paidSet.contains(it) }
+                GridFilter.PAID -> range.filter { paidSet.contains(it) }
             }
         }
     }
 
+    // Hoisted reusable borders/styles to eliminate per-tile allocations during fast scroll
+    val unpaidBg = MaterialTheme.colorScheme.surface
+    val paidBg = wealthColors.successSoft
+    val unpaidBorder = remember(wealthColors.hairline) { BorderStroke(1.dp, wealthColors.hairline) }
+    val paidBorder = remember(wealthColors.success) { BorderStroke(1.dp, wealthColors.success.copy(alpha = 0.4f)) }
+    val todayBorder = remember(wealthColors.primaryBlue) { BorderStroke(1.8.dp, wealthColors.primaryBlue) }
+
     val progressFraction = (uiState.snapshot.gridSaved / ChallengeCalendar.TARGET_TOTAL_AMOUNT.toDouble())
         .toFloat()
         .coerceIn(0f, 1f)
+
+    val paidTextColor = wealthColors.success
+    val unpaidTextColor = MaterialTheme.colorScheme.onSurface
+    val dateUnpaidColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val primaryBlue = wealthColors.primaryBlue
+
+    val dateStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp)
+    val amountUnpaidStyle = MaterialTheme.typography.titleSmall.copy(
+        fontWeight = FontWeight.Bold,
+        fontFeatureSettings = "tnum"
+    )
+    val amountPaidStyle = MaterialTheme.typography.titleSmall.copy(
+        fontWeight = FontWeight.Bold,
+        fontFeatureSettings = "tnum",
+        textDecoration = TextDecoration.LineThrough
+    )
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -148,7 +168,7 @@ fun Grid365Screen(
                         Icon(
                             imageVector = Icons.Rounded.PictureAsPdf,
                             contentDescription = "Download PDF chart",
-                            tint = wealthColors.primaryBlue,
+                            tint = primaryBlue,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -166,7 +186,7 @@ fun Grid365Screen(
                     Text(
                         text = "${(progressFraction * 100f).toInt()}% complete",
                         style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                        color = wealthColors.primaryBlue
+                        color = primaryBlue
                     )
                     Text(
                         text = "Target ₹66,795",
@@ -181,7 +201,7 @@ fun Grid365Screen(
                         .fillMaxWidth()
                         .height(6.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = wealthColors.primaryBlue,
+                    color = primaryBlue,
                     trackColor = wealthColors.primaryBlueSoft
                 )
             }
@@ -209,12 +229,12 @@ fun Grid365Screen(
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = wealthColors.primaryBlueSoft,
-                            selectedLabelColor = wealthColors.primaryBlue
+                            selectedLabelColor = primaryBlue
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selected,
-                            selectedBorderColor = wealthColors.primaryBlue.copy(alpha = 0.35f),
+                            selectedBorderColor = primaryBlue.copy(alpha = 0.35f),
                             borderColor = wealthColors.hairline
                         ),
                         modifier = Modifier.testTag("grid_filter_${filter.name.lowercase()}")
@@ -228,7 +248,7 @@ fun Grid365Screen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(vertical = 2.dp)
             ) {
-                item {
+                item(key = "all_months") {
                     val selected = uiState.selectedMonthIndex == null
                     FilterChip(
                         selected = selected,
@@ -238,13 +258,13 @@ fun Grid365Screen(
                         },
                         label = { Text("All") },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = wealthColors.primaryBlue,
+                            selectedContainerColor = primaryBlue,
                             selectedLabelColor = Color.White
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selected,
-                            selectedBorderColor = wealthColors.primaryBlue,
+                            selectedBorderColor = primaryBlue,
                             borderColor = wealthColors.hairline
                         ),
                         modifier = Modifier.testTag("month_filter_all")
@@ -260,13 +280,13 @@ fun Grid365Screen(
                         },
                         label = { Text(month.shortName) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = wealthColors.primaryBlue,
+                            selectedContainerColor = primaryBlue,
                             selectedLabelColor = Color.White
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selected,
-                            selectedBorderColor = wealthColors.primaryBlue,
+                            selectedBorderColor = primaryBlue,
                             borderColor = wealthColors.hairline
                         ),
                         modifier = Modifier.testTag("month_filter_${month.shortName.lowercase()}")
@@ -304,7 +324,9 @@ fun Grid365Screen(
                     }
                 }
             } else {
+                // Zero-allocation, recycled 120fps smooth LazyVerticalGrid
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(minSize = 68.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -313,106 +335,85 @@ fun Grid365Screen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filteredDays, key = { it }) { dayNumber ->
-                        DayTile(
-                            dayNumber = dayNumber,
-                            isPaid = paidSet.contains(dayNumber),
-                            isToday = dayNumber == uiState.todayDay,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onToggleDay(dayNumber)
+                    items(
+                        items = filteredDays,
+                        key = { it },
+                        contentType = { "day_tile" }
+                    ) { dayNumber ->
+                        val isPaid = paidSet.contains(dayNumber)
+                        val isToday = dayNumber == uiState.todayDay
+                        val interactionSource = remember { MutableInteractionSource() }
+
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .liquidPress(interactionSource, pressedScale = 0.92f)
+                                .clip(TileShape)
+                                .background(if (isPaid) paidBg else unpaidBg)
+                                .border(
+                                    border = when {
+                                        isToday -> todayBorder
+                                        isPaid -> paidBorder
+                                        else -> unpaidBorder
+                                    },
+                                    shape = TileShape
+                                )
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onToggleDay(dayNumber)
+                                }
+                                .padding(6.dp)
+                                .testTag("day_tile_$dayNumber")
+                        ) {
+                            if (isToday && !isPaid) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(primaryBlue)
+                                )
+                            } else if (isPaid) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(paidTextColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Paid",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                }
                             }
-                        )
+
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = ChallengeCalendar.formatShortDate(dayNumber),
+                                    style = dateStyle,
+                                    color = if (isPaid) paidTextColor else dateUnpaidColor,
+                                    maxLines = 1
+                                )
+                                Spacer(modifier = Modifier.height(1.dp))
+                                Text(
+                                    text = ChallengeCalendar.rupeeLabel(dayNumber),
+                                    style = if (isPaid) amountPaidStyle else amountUnpaidStyle,
+                                    color = if (isPaid) paidTextColor else unpaidTextColor,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DayTile(
-    dayNumber: Int,
-    isPaid: Boolean,
-    isToday: Boolean,
-    onClick: () -> Unit
-) {
-    val wealthColors = LocalWealthColors.current
-    val bgColor by animateColorAsState(
-        targetValue = if (isPaid) wealthColors.successSoft else MaterialTheme.colorScheme.surface,
-        label = "tile_bg"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isToday -> wealthColors.primaryBlue
-            isPaid -> wealthColors.success.copy(alpha = 0.4f)
-            else -> wealthColors.hairline
-        },
-        label = "tile_border"
-    )
-
-    Surface(
-        modifier = Modifier
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .testTag("day_tile_$dayNumber"),
-        shape = RoundedCornerShape(12.dp),
-        color = bgColor,
-        border = BorderStroke(if (isToday) 1.8.dp else 1.dp, borderColor)
-    ) {
-        Box(modifier = Modifier.fillMaxSize().padding(6.dp)) {
-            if (isToday && !isPaid) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(wealthColors.primaryBlue)
-                )
-            }
-
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = ChallengeCalendar.formatShortDate(dayNumber),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                    color = if (isPaid) wealthColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-                Spacer(modifier = Modifier.height(1.dp))
-                Text(
-                    text = "₹$dayNumber",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum",
-                        textDecoration = if (isPaid) TextDecoration.LineThrough else TextDecoration.None
-                    ),
-                    color = if (isPaid) wealthColors.success else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
-                )
-            }
-
-            AnimatedVisibility(
-                visible = isPaid,
-                enter = scaleIn(spring(dampingRatio = Spring.DampingRatioNoBouncy)) + fadeIn(),
-                modifier = Modifier.align(Alignment.TopEnd)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(wealthColors.success),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Paid",
-                        tint = Color.White,
-                        modifier = Modifier.size(11.dp)
-                    )
                 }
             }
         }

@@ -75,15 +75,29 @@ object ChallengeCalendar {
         }
     }
 
+    private val SHORT_DATES: Array<String> = Array(TOTAL_DAYS + 1) { day ->
+        if (day == 0) "" else {
+            val month = months2027.first { day in it.startDayOfYear..it.endDayOfYear }
+            val dom = day - month.startDayOfYear + 1
+            "${month.shortName} $dom"
+        }
+    }
+
+    private val RUPEE_LABELS: Array<String> = Array(TOTAL_DAYS + 1) { day ->
+        "₹$day"
+    }
+
     fun getMonthForDay(dayNumber: Int): Month2027Info {
         val clamped = dayNumber.coerceIn(1, TOTAL_DAYS)
         return months2027.first { clamped in it.startDayOfYear..it.endDayOfYear }
     }
 
     fun formatShortDate(dayNumber: Int): String {
-        val month = getMonthForDay(dayNumber)
-        val dom = dayNumber - month.startDayOfYear + 1
-        return "${month.shortName} $dom"
+        return SHORT_DATES[dayNumber.coerceIn(1, TOTAL_DAYS)]
+    }
+
+    fun rupeeLabel(dayNumber: Int): String {
+        return RUPEE_LABELS[dayNumber.coerceIn(1, TOTAL_DAYS)]
     }
 
     fun formatFullDate(dayNumber: Int): String {

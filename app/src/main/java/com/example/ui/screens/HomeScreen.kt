@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -71,8 +73,11 @@ import com.example.data.ThemeMode
 import com.example.ui.WealthUiState
 import com.example.ui.components.AnimatedProgressRing
 import com.example.ui.components.NotificationBellButton
-import com.example.ui.components.StatDotBadge
 import com.example.ui.components.WealthCard
+import com.example.ui.components.liquidPress
+import com.example.ui.components.rememberAnimatedFloatValue
+import com.example.ui.components.rememberAnimatedRupeeText
+import com.example.ui.components.staggeredEntrance
 import com.example.ui.theme.LocalWealthColors
 import com.example.util.ChallengeCalendar
 import com.example.util.StreakStatus
@@ -80,6 +85,7 @@ import com.example.util.StreakStatus
 @Composable
 fun HomeScreen(
     uiState: WealthUiState,
+    openAnimationKey: Int,
     notificationsActive: Boolean,
     onOpenNotifications: () -> Unit,
     onQuickMarkDay: (Int) -> Unit,
@@ -104,6 +110,44 @@ fun HomeScreen(
         .toFloat()
         .coerceIn(0f, 1f)
 
+    // Smooth app-open count-up animations
+    val totalWealthAnimated by rememberAnimatedRupeeText(
+        target = snapshot.totalNetWealth,
+        replayKey = openAnimationKey,
+        durationMillis = 1050,
+        delayMillis = 60
+    )
+    val gridSavedAnimated by rememberAnimatedRupeeText(
+        target = snapshot.gridSaved,
+        replayKey = openAnimationKey,
+        durationMillis = 900,
+        delayMillis = 140
+    )
+    val mfSavedAnimated by rememberAnimatedRupeeText(
+        target = snapshot.mutualFundTotal,
+        replayKey = openAnimationKey,
+        durationMillis = 900,
+        delayMillis = 200
+    )
+    val goalsSavedAnimated by rememberAnimatedRupeeText(
+        target = snapshot.goalsTotal,
+        replayKey = openAnimationKey,
+        durationMillis = 900,
+        delayMillis = 260
+    )
+    val remainingAnimated by rememberAnimatedRupeeText(
+        target = snapshot.gridRemaining,
+        replayKey = openAnimationKey,
+        durationMillis = 950,
+        delayMillis = 180
+    )
+    val streakBarAnimated = rememberAnimatedFloatValue(
+        target = uiState.streakState.milestoneProgress,
+        replayKey = openAnimationKey,
+        durationMillis = 850,
+        delayMillis = 240
+    )
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -116,16 +160,18 @@ fun HomeScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Minimal Clean Top Header with Bell Icon Only
+            // Minimal Clean Top Header
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .staggeredEntrance(index = 0, replayKey = openAnimationKey),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "2027 Wealth",
+                            text = "Wealth",
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground
                         )
@@ -168,12 +214,14 @@ fun HomeScreen(
                 }
             }
 
-            // Clean Solid Facebook-Blue Total Net Wealth Hero Card
+            // Solid Classic Blue Total Net Wealth Card with Live Counting Animation
             item {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = wealthColors.primaryBlue,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .staggeredEntrance(index = 1, replayKey = openAnimationKey)
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Text(
@@ -183,7 +231,7 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = ChallengeCalendar.formatInr(snapshot.totalNetWealth),
+                            text = totalWealthAnimated,
                             style = MaterialTheme.typography.displayMedium.copy(
                                 fontSize = 36.sp,
                                 lineHeight = 42.sp
@@ -200,38 +248,19 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            StatDotBadge(
-                                label = "365 Grid",
-                                amount = snapshot.gridSaved,
-                                dotColor = Color.White,
-                                textColor = Color.White,
-                                subTextColor = Color.White.copy(alpha = 0.78f),
-                                modifier = Modifier.weight(1f)
-                            )
-                            StatDotBadge(
-                                label = "Mutual Fund",
-                                amount = snapshot.mutualFundTotal,
-                                dotColor = Color(0xFFBFDBFE),
-                                textColor = Color.White,
-                                subTextColor = Color.White.copy(alpha = 0.78f),
-                                modifier = Modifier.weight(1f)
-                            )
-                            StatDotBadge(
-                                label = "Goals",
-                                amount = snapshot.goalsTotal,
-                                dotColor = Color(0xFF93C5FD),
-                                textColor = Color.White,
-                                subTextColor = Color.White.copy(alpha = 0.78f),
-                                modifier = Modifier.weight(1f)
-                            )
+                            AnimatedBreakdownCol("365 Grid", gridSavedAnimated, Color.White, Modifier.weight(1f))
+                            AnimatedBreakdownCol("Mutual Fund", mfSavedAnimated, Color(0xFFBFDBFE), Modifier.weight(1f))
+                            AnimatedBreakdownCol("Goals", goalsSavedAnimated, Color(0xFF93C5FD), Modifier.weight(1f))
                         }
                     }
                 }
             }
 
-            // Minimal 365-Day Challenge Progress Card
+            // 365-Day Challenge Ring Card with Sweep-In Animation
             item {
-                WealthCard {
+                WealthCard(
+                    modifier = Modifier.staggeredEntrance(index = 2, replayKey = openAnimationKey)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -240,6 +269,7 @@ fun HomeScreen(
                             progress = gridProgress,
                             daysDone = snapshot.daysCompleted,
                             totalDays = ChallengeCalendar.TOTAL_DAYS,
+                            replayKey = openAnimationKey,
                             size = 104.dp,
                             strokeWidth = 9.dp
                         )
@@ -267,7 +297,7 @@ fun HomeScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = ChallengeCalendar.formatInr(snapshot.gridSaved),
+                                        text = gridSavedAnimated,
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             fontWeight = FontWeight.Bold,
                                             fontFeatureSettings = "tnum"
@@ -282,7 +312,7 @@ fun HomeScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = ChallengeCalendar.formatInr(snapshot.gridRemaining),
+                                        text = remainingAnimated,
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             fontWeight = FontWeight.SemiBold,
                                             fontFeatureSettings = "tnum"
@@ -320,7 +350,10 @@ fun HomeScreen(
 
             // Streamlined Quick Cross Card
             item {
-                WealthCard {
+                val todayInteraction = remember { MutableInteractionSource() }
+                WealthCard(
+                    modifier = Modifier.staggeredEntrance(index = 3, replayKey = openAnimationKey)
+                ) {
                     Text(
                         text = "Quick Cross",
                         style = MaterialTheme.typography.titleMedium,
@@ -392,8 +425,13 @@ fun HomeScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .liquidPress(todayInteraction, pressedScale = 0.97f)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = !todayPaid) {
+                            .clickable(
+                                interactionSource = todayInteraction,
+                                indication = null,
+                                enabled = !todayPaid
+                            ) {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onQuickMarkDay(uiState.todayDay)
                             }
@@ -430,7 +468,9 @@ fun HomeScreen(
 
             // Minimal Report & Backup Card
             item {
-                WealthCard {
+                WealthCard(
+                    modifier = Modifier.staggeredEntrance(index = 4, replayKey = openAnimationKey)
+                ) {
                     Button(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -559,7 +599,11 @@ fun HomeScreen(
                     StreakStatus.NOT_STARTED -> "Start"
                 }
 
-                WealthCard(modifier = Modifier.testTag("home_streak_card")) {
+                WealthCard(
+                    modifier = Modifier
+                        .staggeredEntrance(index = 5, replayKey = openAnimationKey)
+                        .testTag("home_streak_card")
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -621,7 +665,7 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     LinearProgressIndicator(
-                        progress = { streak.milestoneProgress },
+                        progress = { streakBarAnimated },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(8.dp)
@@ -705,6 +749,42 @@ fun HomeScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun AnimatedBreakdownCol(
+    label: String,
+    formattedAmount: String,
+    dotColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = Color.White.copy(alpha = 0.78f),
+                maxLines = 1
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = formattedAmount,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum"
+            ),
+            color = Color.White,
+            maxLines = 1
         )
     }
 }
