@@ -1,0 +1,6 @@
+{
+  "name": "2027 Wealth Challenge",
+  "description": "Track your 365-day savings challenge, mutual fund SIPs, savings goals, projections, daily streak reminders, and PDF financial reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
